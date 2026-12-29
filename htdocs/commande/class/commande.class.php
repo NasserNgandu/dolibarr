@@ -1335,14 +1335,17 @@ class Commande extends CommonOrder
 	 *  @param	    User	$user		    User making the clone
 	 *	@param		int		$socid		    Id of thirdparty
 	 *	@param		int		$forceentity	Entity id to force (used by multicompany to clone into another entity)
+	 *	@param		bool	$update_prices	[=false] Update prices if true
+	 *	@param		bool	$update_desc	[=false] Update description if true
 	 *	@param		?bool	$keep_ref_customer	Keep the customer reference. If null, MAIN_KEEP_REF_CUSTOMER_ON_CLONING decides.
 	 *	@return		int					    New id of clone
 	 */
-	public function createFromClone(User $user, $socid = 0, $forceentity = null, $keep_ref_customer = null)
+	public function createFromClone(User $user, $socid = 0, $forceentity = null, $update_prices = false, $update_desc = false, $keep_ref_customer = null)
 	{
-		global $hookmanager;
+		global $conf, $hookmanager, $mysoc;
 
 		$error = 0;
+		$now = dol_now();
 
 		$object = new self($this->db);
 
@@ -1351,12 +1354,10 @@ class Commande extends CommonOrder
 		// Load source object
 		$object->fetch($this->id);
 
-		$objFrom = clone $object;
+		$objsoc = new Societe($this->db);
 
 		// Change socid if needed
 		if (!empty($socid) && $socid != $object->socid) {
-			$objsoc = new Societe($this->db);
-
 			if ($objsoc->fetch($socid) > 0) {
 				$object->socid = $objsoc->id;
 				$object->cond_reglement_id	= (!empty($objsoc->cond_reglement_id) ? $objsoc->cond_reglement_id : 0);
@@ -1367,9 +1368,74 @@ class Commande extends CommonOrder
 			}
 
 			// TODO Change product price if multi-prices
+		} else {
+			$objsoc->fetch($object->socid);
 		}
 
 		$object->entity = (!empty($forceentity) ? $forceentity : $object->entity);
+
+		// update prices and descriptions
+		if ($update_prices === true || $update_desc === true) {
+			if ($objsoc->id > 0 && !empty($object->lines)) {
+				foreach ($object->lines as $line) {
+					$line->id = 0; // Reset ID to ensure it's treated as a new line during creation
+
+					if ($line->fk_product > 0) {
+						$prod = new Product($this->db);
+						$res = $prod->fetch($line->fk_product);
+						if ($res > 0) {
+							if ($update_prices === true) {
+								$pu_ht = $prod->price;
+								$tva_tx = (string) get_default_tva($mysoc, $objsoc, $prod->id);
+								$remise_percent = $objsoc->remise_percent;
+
+								// Handle multiprices or customer prices if enabled
+								if (getDolGlobalString('PRODUIT_MULTIPRICES') && $objsoc->price_level > 0) {
+									$pu_ht = $prod->multiprices[$objsoc->price_level];
+									if (getDolGlobalString('PRODUIT_MULTIPRICES_USE_VAT_PER_LEVEL')) {
+										if (isset($prod->multiprices_tva_tx[$objsoc->price_level])) {
+											$tva_tx = (string) $prod->multiprices_tva_tx[$objsoc->price_level];
+										}
+									}
+								} elseif (getDolGlobalString('PRODUIT_CUSTOMER_PRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) {
+									require_once DOL_DOCUMENT_ROOT . '/product/class/productcustomerprice.class.php';
+									$prodcustprice = new ProductCustomerPrice($this->db);
+									$filter = array('t.fk_product' => (string) $prod->id, 't.fk_soc' => (string) $objsoc->id);
+									$result = $prodcustprice->fetchAll('', '', 0, 0, $filter);
+									if ($result && count($prodcustprice->lines) > 0) {
+										$date_now = (int) floor(dol_now() / 86400) * 86400;
+										foreach ($prodcustprice->lines as $custprice_line) {
+											if ($custprice_line->date_begin <= $date_now && (empty($custprice_line->date_end) || $date_now <= $custprice_line->date_end)) {
+												$pu_ht = (float) $custprice_line->price;
+												$tva_tx = $custprice_line->tva_tx;
+												if ($custprice_line->default_vat_code) {
+													$tva_tx .= ' (' . $custprice_line->default_vat_code . ')';
+												}
+												$remise_percent = $custprice_line->discount_percent;
+												break;
+											}
+										}
+									}
+								}
+
+								$line->subprice = $pu_ht;
+								$line->tva_tx = $tva_tx;
+								$line->remise_percent = $remise_percent;
+								
+								// Update buy price (pa_ht) if needed for margins
+								$buyPrice = $this->defineBuyPrice($pu_ht, $remise_percent, $prod->id);
+								if ($buyPrice > 0) {
+									$line->pa_ht = $buyPrice;
+								}
+							}
+							if ($update_desc === true) {
+								$line->desc = $prod->description;
+							}
+						}
+					}
+				}
+			}
+		}
 
 		$object->id = 0;
 		$object->ref = '';
@@ -1379,8 +1445,8 @@ class Commande extends CommonOrder
 		// Clear fields
 		$object->user_author_id = $user->id;
 		$object->user_validation_id = 0;
-		$object->date = dol_now();
-		$object->date_commande = dol_now();
+		$object->date = $now;
+		$object->date_commande = $now;
 		$object->date_creation = '';
 		$object->date_validation = '';
 		if (!($keep_ref_customer ?? getDolGlobalString('MAIN_KEEP_REF_CUSTOMER_ON_CLONING'))) {
