@@ -1650,6 +1650,7 @@ class Propal extends CommonObject
 									$line->subprice_ttc = (float) price2num($pu_ttc, 'MU');
 								}
 								$line->remise_percent = $remise_percent;
+								$line->subprice_ttc = 0;
 
 								// Also update the buy price (margin) with the same fallback logic used when a line is added or updated
 								// (cost price, or PMP, or best supplier price, depending on MARGIN_TYPE). Keep line->pa_ht unchanged if nothing better is found.

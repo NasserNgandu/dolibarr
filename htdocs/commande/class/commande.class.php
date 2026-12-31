@@ -1387,6 +1387,7 @@ class Commande extends CommonOrder
 
 		// Load source object
 		$object->fetch($this->id);
+		$objFrom = clone $object;
 
 		$objsoc = new Societe($this->db);
 
@@ -1455,6 +1456,7 @@ class Commande extends CommonOrder
 								$line->subprice = $pu_ht;
 								$line->tva_tx = $tva_tx;
 								$line->remise_percent = $remise_percent;
+								$line->subprice_ttc = 0;
 								
 								// Update buy price (pa_ht) if needed for margins
 								$buyPrice = $this->defineBuyPrice($pu_ht, $remise_percent, $prod->id);
